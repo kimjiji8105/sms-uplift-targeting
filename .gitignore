@@ -1,0 +1,16 @@
+# 데이터 (용량 큼, git 제외)
+data/raw/*
+data/processed/*
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+
+# Python / Jupyter
+__pycache__/
+.ipynb_checkpoints/
+.venv/
+
+# macOS
+.DS_Store
+
+# 개인 정리 자료 (공유하지 않음)
+docs/
