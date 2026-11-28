@@ -37,6 +37,18 @@ def _client_summary(receipts: pd.DataFrame, ref_date: pd.Timestamp) -> pd.DataFr
     return out.drop(columns="마지막구매")
 
 
+def load_receipt_dates(chunksize: int = 2_000_000) -> pd.DataFrame:
+    """purchases를 나눠 읽어 영수증 1장 = 1행(client_id, transaction_id, transaction_datetime)으로 줄인다.
+
+    기준 시점과 최근 기간을 정할 때 쓴다 (04 노트북 1장). 일시는 영수증 공통 값이라 영수증마다 하나만 남긴다.
+    """
+    path = RAW_DIR / "purchases.csv.gz"
+    cols = ["client_id", "transaction_id", "transaction_datetime"]
+    reader = pd.read_csv(path, usecols=cols, parse_dates=["transaction_datetime"], chunksize=chunksize)
+    parts = [chunk.drop_duplicates("transaction_id") for chunk in reader]
+    return pd.concat(parts).drop_duplicates("transaction_id").reset_index(drop=True)
+
+
 def summarize_purchases_by_client(ref_date: pd.Timestamp, chunksize: int = 2_000_000) -> pd.DataFrame:
     """purchases 전체를 나눠 읽어 고객별 구매 요약을 만든다.
 
@@ -78,10 +90,7 @@ def _mart_block(lines: pd.DataFrame, products: pd.DataFrame, ref_date: pd.Timest
     rec["gap_days"] = rec.groupby("client_id")["datetime"].diff().dt.days  # 일 단위 (같은 날 재구매는 0)
     rec["is_recent"] = rec["datetime"] >= recent_start
     rec["recent_sum"] = rec["purchase_sum"].where(rec["is_recent"], 0)
-    hour, wday = rec["datetime"].dt.hour, rec["datetime"].dt.dayofweek
-    rec["is_evening"] = hour.between(18, 21)     # 저녁 18~21시
-    rec["is_morning"] = hour.between(7, 10)      # 오전 7~10시
-    rec["is_weekend"] = wday >= 5                # 토·일
+    # 시간대 변수(이른·늦은시간구매비율, 주말구매비율)는 04 노트북 2.4에서 구간을 정한 뒤 영수증 날짜로 계산한다
 
     out = rec.groupby("client_id").agg(
         구매횟수=("purchase_sum", "size"),
@@ -92,15 +101,12 @@ def _mart_block(lines: pd.DataFrame, products: pd.DataFrame, ref_date: pd.Timest
         최근30일구매금액=("recent_sum", "sum"),
         포인트사용비율=("spent", lambda s: (s < 0).mean()),
         프로모션포인트비율=("express_received", lambda s: (s > 0).mean()),
-        저녁구매비율=("is_evening", "mean"),
-        오전구매비율=("is_morning", "mean"),
-        주말구매비율=("is_weekend", "mean"),
     )
     out["총구매금액"] = out["구매횟수"] * out["평균구매금액"]
     out["경과일"] = (ref_date - out["마지막구매"]).dt.days
     out["주기대비경과"] = out["경과일"] / out["평균구매간격"].where(out["평균구매간격"] > 0)
     prior = out["구매횟수"] - out["최근구매횟수"]
-    out["신규고객"] = (prior == 0).astype(int)
+    out["최근30일에만구매"] = (prior == 0).astype(int)   # 구매 이력 중 최근 기간에만 구매 (신규 고객이라는 뜻은 아님)
     out["최근추세"] = out["최근구매횟수"] / (prior / months_before).where(prior > 0)
 
     # 상품 줄 단위: 상품 정보를 붙여 금액 비중을 계산한다 (상품 줄 금액 trn_sum_from_iss 기준)
@@ -152,7 +158,7 @@ def build_purchase_features(products: pd.DataFrame, ref_date: pd.Timestamp, rece
 
 
 # ---------------------------------------------------------------------------
-# 카테고리 구매 패턴 (06 노트북)
+# 카테고리 구매 패턴 (04 노트북 2.4)
 # ---------------------------------------------------------------------------
 
 def _category_block(lines: pd.DataFrame, products: pd.DataFrame, level: str):
