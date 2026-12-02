@@ -87,6 +87,7 @@
 | 08_compare_uplift_feature_sets | 전체 18개 특성과 RQ2 유의 7개 특성 모델 비교 | `train_v1.parquet`, `test_v1.parquet` (마지막 단계) | 비교표, 시각화, 7개 특성 모델 |
 | 09_s_learner_uplift_model | S-learner 후보 비교, 최종 학습, 테스트 평가 및 특성 집합 비교 | `train_v1.parquet`, `test_v1.parquet` (마지막 단계) | S-learner 전용 평가표, 점수, 전처리 로그, 그래프, 모델 |
 | 10_compare_selected_policies | 고정 T-/S-learner 18개 특성 모델의 상위 10% 정책과 무작위 선별 비교 | 저장된 모델, `test_v1.parquet` | 비교표, 고객별 선별표, 시각화 |
+| 11_score_s_learner | 저장된 S-learner Random Forest로 고객을 단계별 점수화하고 발송 추천 CSV 생성 | 모델 아티팩트, 고객 특성 CSV/Parquet | 발송 우선순위 CSV |
 
 ## 최종 산출물
 
@@ -329,6 +330,46 @@ python -m src.compare_selected_policies
 | **RQ3. 모델은 무작위 선별보다 나은가?** | 상위 10% 정책의 무작위 대비 추가 구매 추정: T-learner **+353명** (95% CI 155~550), S-learner **+360명** (163~548). | `notebooks/10_compare_selected_policies.ipynb` |
 
 **해석 주의:** 두 모델의 무작위 대비 uplift 차이는 각각 +5.89%p, +6.01%p였다. 전체 순위 Qini는 구매횟수 하위 규칙 +89.80, T-learner +83.00, S-learner +90.55로 모델이 모든 지표에서 우월하지는 않았다. 문자 배정의 무작위 여부는 확인되지 않았으며, T-/S-learner 간 직접 검정은 수행하지 않았다. RQ2는 단변량 결과로 SHAP·다변량 중요도 분석이 아니다.
+
+## 최종 분석 결론: 어떤 모델 조합이 더 적합한가?
+
+모델 선택의 핵심은 연구질문별 결과를 요약하는 것이 아니라, **학습 구조(T-/S-learner)와 특성 집합(전체 18개/RQ2 유의 7개)을 조합했을 때 어떤 구성이 목표 발송량에서 좋은 순위를 만드는지** 비교하는 것이다. 각 조합 안에서 학습 데이터 내부 검증으로 알고리즘을 선택하고, 선택한 조합을 동일한 테스트 분할에서 평가했다.
+
+| 모델 구조 | 특성 집합 | 내부 검증 선택 모델 | 테스트 상위 20% uplift (95% CI) | AUUC | Qini 계수 |
+|---|---|---|---:|---:|---:|
+| T-learner | 전체 18개 | Causal Forest | **7.12%p** (5.13~9.05) | 581.14 | 83.00 |
+| T-learner | RQ2 유의 7개 | Logistic Regression | 6.73%p (4.86~8.58) | 644.20 | 146.06 |
+| S-learner | 전체 18개 | Random Forest | 6.55%p (4.91~8.23) | 588.69 | 90.55 |
+| S-learner | RQ2 유의 7개 | LightGBM | 6.36%p (4.60~8.18) | **654.61** | **156.48** |
+
+**비교 결과와 선택 기준**
+
+- **상위 20% 발송에서 관측 uplift를 가장 높이는 조합:** 전체 18개 특성을 사용한 T-learner Causal Forest가 7.12%p로 가장 높았다. 다만 전체 고객 순위를 평가하는 Qini/AUUC는 네 조합 중 가장 높지 않았다.
+- **전체 고객 순위가 중요한 경우:** RQ2 유의 7개 특성을 사용한 S-learner LightGBM이 AUUC 654.61, Qini 156.48로 가장 높았다. 이 조합의 상위 20% uplift는 6.36%p로, 상위 20% uplift 기준의 최고 조합보다 낮았다.
+- **특성 수의 영향:** 두 학습 구조 모두 7개 특성 조합은 같은 구조의 18개 특성 조합보다 Qini가 높고 상위 20% uplift가 낮았다. 따라서 특성 축소가 항상 성능을 높이거나 낮춘다고 보기보다, 발송 비율과 평가 지표에 맞춰 선택해야 한다.
+- **상위 10%만 발송하는 정책 비교:** 실제 상위 10% 정책을 비교한 대상은 전체 18개 특성의 T-learner Causal Forest와 S-learner Random Forest다. S-learner는 9.35%p, T-learner는 9.23%p의 uplift를 보였고, 무작위 선별 대비 추가 구매 추정치는 각각 약 360건과 353건이었다. 차이는 작고 두 모델 간 직접 검정도 하지 않았으므로 S-learner의 우월성을 확정할 수 없다.
+
+**결론적으로 모든 기준에서 우월한 단일 조합은 확인되지 않았다.** 상위 20%의 uplift를 우선하면 T-learner Causal Forest(18개 특성), 전체 순위 성능을 우선하면 S-learner LightGBM(7개 특성)이 현재 결과에서 각각 유력한 후보이다. 상위 10% 발송 운영을 준비한다면 비교가 수행된 S-learner Random Forest(18개 특성)를 우선 파일럿 후보로 두고 T-learner Causal Forest를 기준 모델로 함께 평가할 수 있다. 이는 각 지표의 점추정치에 따른 후보 선정이지, 조합 간 통계적 우열이 입증됐다는 뜻은 아니다.
+
+**실무 적용 전 확인:** 이 결과는 한 번의 고정 테스트 분할에서 얻은 추정치다. 데이터에서 문자 배정의 무작위 여부가 확인되지 않았고, 테스트 결과가 실제 캠페인에서 재현된다는 보장도 없다. 운영 전 일부 고객을 무작위 대조군으로 남기는 파일럿을 수행해 증분 구매 효과와 비용을 검증한다.
+
+## S-learner Random Forest 발송 대상 점수화
+
+학습된 S-learner Random Forest 모델을 신규 고객 목록에 적용하는 별도 실행 프로그램은 `src/score_s_learner.py`다. 기존 학습·평가 코드는 변경하지 않는다. 입력은 `client_id`와 모델 학습에 사용한 고객 특성 열을 포함하는 CSV 또는 Parquet 파일이어야 하며, 기본 모델은 `data/processed/s_learner/s_learner_model.joblib`이다. 기본 실행은 테스트 데이터에서 상위 10% 고객을 추천한다.
+
+```bash
+python -m src.score_s_learner --input data/processed/test_v1.parquet
+```
+
+실제 고객 파일과 발송 비율을 지정하려면 다음처럼 실행한다.
+
+```bash
+python -m src.score_s_learner --input data/processed/campaign_customers.parquet --send-fraction 0.1 --output data/processed/s_learner/campaign_recommendations.csv
+```
+
+출력에는 고객 ID, 예측 uplift, 퍼센트포인트 단위 uplift, 순위, 발송 추천 여부가 포함된다. 발송 여부(`treatment_flg`)와 구매 결과(`target`)는 예측 특성으로 사용하지 않는다. 실행 시 모델이 S-learner Random Forest인지, 필요한 입력 열이 있는지 검증하며 조건에 맞지 않으면 오류를 표시한다.
+
+입력 확인, 모델·특성 점검, 고객별 점수 계산, 추천 인원 검증, 결과 저장을 셀별로 확인하려면 `notebooks/11_score_s_learner.ipynb`를 실행한다.
 
 ## 시작하기
 
