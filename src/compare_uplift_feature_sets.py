@@ -230,7 +230,7 @@ def run_comparison(
     figure_path: Path = FIGURE_PATH,
     bootstrap_replicates: int = 300,
 ) -> pd.DataFrame:
-    """두 특성 집합을 동일한 검증·테스트 절차로 학습하고 비교한다."""
+    """전체 특성에서 고른 공통 알고리즘으로 두 특성 집합을 비교한다."""
     if bootstrap_replicates < 1:
         raise ValueError("bootstrap_replicates는 1 이상이어야 합니다.")
 
@@ -252,6 +252,19 @@ def run_comparison(
         "all_18_features": all_train_features,
         "rq2_significant_7": all_train_features.loc[:, selected_columns],
     }
+    validation_reports_by_set: dict[str, pd.DataFrame] = {}
+    for feature_set, features in feature_sets.items():
+        validation_report, _ = compare_candidate_models(
+            features,
+            train_treatment,
+            train_target,
+        )
+        validation_report.insert(0, "feature_set", feature_set)
+        validation_reports_by_set[feature_set] = validation_report
+
+    shared_model_name = str(
+        validation_reports_by_set["all_18_features"].iloc[0]["model"]
+    )
     validation_reports: list[pd.DataFrame] = []
     policy_reports: list[pd.DataFrame] = []
     qini_curve_reports: list[pd.DataFrame] = []
@@ -261,19 +274,23 @@ def run_comparison(
 
     for feature_set, features in feature_sets.items():
         feature_columns = list(features.columns)
-        validation_report, selected_model_name = compare_candidate_models(
-            features,
-            train_treatment,
-            train_target,
-        )
-        validation_report.insert(0, "feature_set", feature_set)
+        validation_report = validation_reports_by_set[feature_set]
         validation_reports.append(validation_report)
+        shared_model_validation = validation_report.loc[
+            validation_report["model"] == shared_model_name,
+            "mean_uplift_for_selection",
+        ]
+        if len(shared_model_validation) != 1:
+            raise ValueError(
+                f"{feature_set} 검증 결과에서 공통 모델 "
+                f"{shared_model_name}을 하나로 확인할 수 없습니다."
+            )
 
         model = fit_selected_model(
             features,
             train_treatment,
             train_target,
-            selected_model_name,
+            shared_model_name,
         )
         preprocessing_logs.append(
             build_preprocessing_log(
@@ -281,7 +298,7 @@ def run_comparison(
                 features,
                 train_treatment,
                 model,
-                selected_model_name,
+                shared_model_name,
             ).assign(feature_set=feature_set)
         )
         (
@@ -306,7 +323,7 @@ def run_comparison(
         )
         selected_models[feature_set] = (
             model,
-            selected_model_name,
+            shared_model_name,
             feature_columns,
         )
 
@@ -321,6 +338,11 @@ def run_comparison(
 
     summary_records: list[dict[str, Any]] = []
     for feature_set, (_, selected_model_name, feature_columns) in selected_models.items():
+        top_10 = policy_results.loc[
+            (policy_results["feature_set"] == feature_set)
+            & (policy_results["method"] == "uplift_model")
+            & np.isclose(policy_results["send_share"], 0.10)
+        ].iloc[0]
         top_20 = policy_results.loc[
             (policy_results["feature_set"] == feature_set)
             & (policy_results["method"] == "uplift_model")
@@ -341,6 +363,18 @@ def run_comparison(
                 "feature_count": len(feature_columns),
                 "selected_model": selected_model_name,
                 "validation_mean_uplift_pp": validation_score * 100,
+                "test_uplift_top_10_pp": top_10["uplift_pp"],
+                "test_uplift_ci_lower_top_10_pp": top_10["uplift_ci_lower_pp"],
+                "test_uplift_ci_upper_top_10_pp": top_10["uplift_ci_upper_pp"],
+                "incremental_purchase_gain_vs_random_top_10": (
+                    top_10["incremental_purchases_gain_vs_random"]
+                ),
+                "incremental_purchase_gain_ci_lower_top_10": (
+                    top_10["incremental_purchases_gain_ci_lower"]
+                ),
+                "incremental_purchase_gain_ci_upper_top_10": (
+                    top_10["incremental_purchases_gain_ci_upper"]
+                ),
                 "test_uplift_top_20_pp": top_20["uplift_pp"],
                 "test_uplift_ci_lower_pp": top_20["uplift_ci_lower_pp"],
                 "test_uplift_ci_upper_pp": top_20["uplift_ci_upper_pp"],
